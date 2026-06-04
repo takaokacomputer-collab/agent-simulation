@@ -1,4 +1,4 @@
-"""SIR-style rumor spreading model."""
+"""Intimacy-based rumor spreading model."""
 
 from __future__ import annotations
 
@@ -21,8 +21,6 @@ STOPPED = 2
 class SimulationConfig:
     n_agents: int
     initial_spreaders: int
-    infection_probability: float
-    stop_probability: float
     max_steps: int
     seed: int = 42
 
@@ -33,6 +31,7 @@ class SimulationResult:
     network: Network
     history: pd.DataFrame
     states_by_step: tuple[tuple[int, ...], ...]
+    transmissions: tuple[tuple[int, int, int], ...]
 
 
 def run_simulation(config: SimulationConfig, network: Network) -> SimulationResult:
@@ -45,21 +44,24 @@ def run_simulation(config: SimulationConfig, network: Network) -> SimulationResu
 
     history_rows = [_summarize_step(0, states)]
     states_by_step = [tuple(int(value) for value in states)]
+    transmissions = []
 
     for step in range(1, config.max_steps + 1):
         next_states = states.copy()
         spreading_nodes = np.flatnonzero(states == SPREADING)
 
         for node in spreading_nodes:
-            for neighbor in network.adjacency[int(node)]:
-                if states[neighbor] == SUSCEPTIBLE and rng.random() < config.infection_probability:
+            neighbor_weights = network.intimacy_weights[int(node)]
+            for neighbor_index, neighbor in enumerate(network.adjacency[int(node)]):
+                if states[neighbor] != SUSCEPTIBLE:
+                    continue
+                if rng.random() < neighbor_weights[neighbor_index]:
                     next_states[neighbor] = SPREADING
+                    transmissions.append((step, int(node), int(neighbor)))
 
-        for node in spreading_nodes:
-            if rng.random() < config.stop_probability:
-                next_states[int(node)] = STOPPED
-
+        next_states[spreading_nodes] = STOPPED
         states = next_states
+
         history_rows.append(_summarize_step(step, states))
         states_by_step.append(tuple(int(value) for value in states))
 
@@ -71,6 +73,7 @@ def run_simulation(config: SimulationConfig, network: Network) -> SimulationResu
         network=network,
         history=pd.DataFrame(history_rows),
         states_by_step=tuple(states_by_step),
+        transmissions=tuple(transmissions),
     )
 
 
@@ -89,10 +92,6 @@ def _validate_config(config: SimulationConfig, network_size: int) -> None:
         raise ValueError("Simulation n_agents must match the network size.")
     if not 1 <= config.initial_spreaders <= config.n_agents:
         raise ValueError("initial_spreaders must be between 1 and n_agents.")
-    if not 0 <= config.infection_probability <= 1:
-        raise ValueError("infection_probability must be between 0 and 1.")
-    if not 0 <= config.stop_probability <= 1:
-        raise ValueError("stop_probability must be between 0 and 1.")
     if config.max_steps < 1:
         raise ValueError("max_steps must be at least 1.")
 

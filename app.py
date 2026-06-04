@@ -9,6 +9,7 @@ from rumor_sim.plot_config import configure_matplotlib_cache
 configure_matplotlib_cache()
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -16,7 +17,7 @@ import streamlit as st
 from rumor_sim.export import export_history_png
 from rumor_sim.metrics import calculate_metrics
 from rumor_sim.model import SPREADING, STOPPED, SUSCEPTIBLE, SimulationConfig, run_simulation
-from rumor_sim.network import NetworkConfig, generate_network
+from rumor_sim.network import Network
 
 STATE_COLORS = {
     SUSCEPTIBLE: "#4776b4",
@@ -30,54 +31,69 @@ STATE_LABELS = {
 }
 
 
+def _format_agent_name(index: int) -> str:
+    digits = "０１２３４５６７８９"
+    return "エージェント" + "".join(digits[int(d)] for d in str(index + 1))
+
+
 def main() -> None:
-    st.set_page_config(page_title="噂伝播シミュレーション", layout="wide")
-    st.title("噂伝播エージェントシミュレーション")
+    st.set_page_config(page_title="可変条件エージェントシミュレーション", layout="wide")
+    st.title("項目を追加・削除できるエージェントシミュレーション")
 
     with st.sidebar:
         st.header("実験条件")
-        n_agents = st.slider("エージェント数", 20, 300, 120, step=10)
-        initial_spreaders = st.slider("初期拡散者数", 1, min(30, n_agents), 3)
-        infection_probability = st.slider("感染確率", 0.0, 1.0, 0.22, step=0.01)
-        stop_probability = st.slider("停止確率", 0.0, 1.0, 0.08, step=0.01)
-        max_steps = st.slider("最大ステップ数", 5, 300, 80, step=5)
+        n_agents = 5
+        agent_names = [_format_agent_name(i) for i in range(n_agents)]
+        st.write("エージェント数: 5人固定")
+        initial_spreaders = st.slider("初期拡散者数", 1, n_agents, 3)
+        max_steps = 20
+        st.write("最大ステップ数: 20固定")
         seed = st.number_input("乱数シード", min_value=0, max_value=999999, value=42, step=1)
 
+        directed_pairs = [(a, b) for a in range(n_agents) for b in range(n_agents) if a != b]
+        if "edge_intimacies" not in st.session_state or len(st.session_state.edge_intimacies) != len(directed_pairs):
+            st.session_state.edge_intimacies = [0.5] * len(directed_pairs)
+
+        st.header("それぞれの見た親密度")
+        st.write("各エージェントが他のエージェントをどう見ているかを0.0〜1.0で調整してください。")
+        for idx, (a, b) in enumerate(directed_pairs):
+            st.session_state.edge_intimacies[idx] = st.slider(
+                f"{agent_names[a]} → {agent_names[b]}",
+                0.0,
+                1.0,
+                st.session_state.edge_intimacies[idx],
+                step=0.05,
+                key=f"edge_intimacy_{idx}",
+            )
+
         st.header("ネットワーク")
-        network_label = st.selectbox(
-            "ネットワーク種別",
-            ["ランダム", "スモールワールド", "スケールフリー"],
+        st.write("このシミュレーションでは5人の完全グラフを使い、全員の親密度を直接反映します。")
+        st.markdown(
+            "[以前の実装を見る](file:///c:/github/agent-simulation/archive/previous_simulation/README.md)"
         )
-        network_kind = {
-            "ランダム": "random",
-            "スモールワールド": "small_world",
-            "スケールフリー": "scale_free",
-        }[network_label]
 
-        random_edge_probability = st.slider("ランダム接続確率", 0.005, 0.2, 0.04, step=0.005)
-        small_world_k = st.select_slider("近傍数", options=[2, 4, 6, 8, 10], value=4)
-        small_world_rewire_probability = st.slider("再配線確率", 0.0, 1.0, 0.1, step=0.01)
-        scale_free_edges_per_node = st.slider("新規ノードあたり接続数", 1, min(8, n_agents - 1), 2)
-
-    network_config = NetworkConfig(
-        kind=network_kind,
-        n_agents=n_agents,
-        random_edge_probability=random_edge_probability,
-        small_world_k=min(small_world_k, n_agents - 1 if (n_agents - 1) % 2 == 0 else n_agents - 2),
-        small_world_rewire_probability=small_world_rewire_probability,
-        scale_free_edges_per_node=scale_free_edges_per_node,
-        seed=seed,
-    )
     simulation_config = SimulationConfig(
         n_agents=n_agents,
         initial_spreaders=initial_spreaders,
-        infection_probability=infection_probability,
-        stop_probability=stop_probability,
         max_steps=max_steps,
         seed=seed,
     )
 
-    network = generate_network(network_config)
+    directed_pairs = [(a, b) for a in range(n_agents) for b in range(n_agents) if a != b]
+    undirected_edges = [(a, b) for a in range(n_agents) for b in range(a + 1, n_agents)]
+    adjacency = tuple(tuple(j for j in range(n_agents) if j != i) for i in range(n_agents))
+    positions = _circular_positions(n_agents)
+    intimacy_weights = _build_edge_intimacy_weights(
+        n_agents,
+        directed_pairs,
+        st.session_state.edge_intimacies,
+    )
+    network = Network(
+        adjacency=adjacency,
+        edges=tuple(undirected_edges),
+        positions=positions,
+        intimacy_weights=intimacy_weights,
+    )
     result = run_simulation(simulation_config, network)
     metrics = calculate_metrics(result.history)
 
@@ -95,19 +111,29 @@ def main() -> None:
     with right:
         st.subheader("ネットワーク状態")
         selected_step = st.slider("表示ステップ", 0, len(result.states_by_step) - 1, len(result.states_by_step) - 1)
-        st.plotly_chart(_network_chart(network, result.states_by_step[selected_step]), use_container_width=True)
+        st.plotly_chart(_network_chart(network, result.states_by_step[selected_step], agent_names), use_container_width=True)
+        st.subheader("噂伝播関係")
+        st.plotly_chart(
+            _transmission_chart(network, result.transmissions, selected_step, agent_names),
+            use_container_width=True,
+        )
 
     table_left, export_right = st.columns([1.2, 0.8])
     with table_left:
         st.subheader("時系列データ")
         st.dataframe(result.history, use_container_width=True, hide_index=True)
 
+        st.subheader("エージェントプロフィール")
+        selected_agent = st.selectbox("プロフィールを開く", agent_names, index=0)
+        selected_index = agent_names.index(selected_agent)
+        profile_df = _agent_profile_df(selected_index, agent_names, directed_pairs, st.session_state.edge_intimacies)
+        st.table(profile_df)
+
     with export_right:
         st.subheader("保存")
         csv_data = result.history.to_csv(index=False).encode("utf-8")
         metadata = {
             "simulation_config": asdict(simulation_config),
-            "network_config": asdict(network_config),
             "metrics": metrics.to_dict(),
         }
         st.download_button("CSVをダウンロード", csv_data, "rumor_history.csv", "text/csv")
@@ -140,7 +166,7 @@ def _history_chart(history: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def _network_chart(network, states: tuple[int, ...]) -> go.Figure:
+def _network_chart(network, states: tuple, agent_names: list[str]) -> go.Figure:
     edge_x = []
     edge_y = []
     for a, b in network.edges:
@@ -152,7 +178,7 @@ def _network_chart(network, states: tuple[int, ...]) -> go.Figure:
     node_x = [position[0] for position in network.positions]
     node_y = [position[1] for position in network.positions]
     colors = [STATE_COLORS[state] for state in states]
-    labels = [f"Agent {index}<br>{STATE_LABELS[state]}" for index, state in enumerate(states)]
+    labels = [f"{agent_names[index]}<br>{STATE_LABELS[state]}" for index, state in enumerate(states)]
 
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=edge_x, y=edge_y, mode="lines", line={"width": 0.7, "color": "#c8c8c8"}, hoverinfo="skip"))
@@ -160,10 +186,12 @@ def _network_chart(network, states: tuple[int, ...]) -> go.Figure:
         go.Scatter(
             x=node_x,
             y=node_y,
-            mode="markers",
-            marker={"size": 9, "color": colors, "line": {"width": 0.5, "color": "#ffffff"}},
-            text=labels,
+            mode="markers+text",
+            marker={"size": 16, "color": colors, "line": {"width": 1, "color": "#ffffff"}},
+            text=agent_names,
+            textposition="bottom center",
             hoverinfo="text",
+            textfont={"size": 12},
         )
     )
     fig.update_layout(
@@ -175,6 +203,92 @@ def _network_chart(network, states: tuple[int, ...]) -> go.Figure:
         plot_bgcolor="white",
     )
     return fig
+
+
+def _transmission_chart(network, transmissions, selected_step: int, agent_names: list[str]) -> go.Figure:
+    node_x = [position[0] for position in network.positions]
+    node_y = [position[1] for position in network.positions]
+    fig = go.Figure()
+
+    # Draw pentagon outline
+    cycle_edges = list(range(len(network.positions))) + [0]
+    outline_x = [network.positions[i][0] for i in cycle_edges]
+    outline_y = [network.positions[i][1] for i in cycle_edges]
+    fig.add_trace(go.Scatter(x=outline_x, y=outline_y, mode="lines", line={"width": 1, "color": "#cccccc"}, hoverinfo="skip"))
+
+    # Draw directed transmission arrows up to selected step
+    for step, source, target in transmissions:
+        if step > selected_step:
+            continue
+        x0, y0 = network.positions[source]
+        x1, y1 = network.positions[target]
+        fig.add_annotation(
+            x=x1,
+            y=y1,
+            ax=x0,
+            ay=y0,
+            xref="x",
+            yref="y",
+            axref="x",
+            ayref="y",
+            showarrow=True,
+            arrowhead=3,
+            arrowsize=1,
+            arrowwidth=2,
+            arrowcolor="#d14c45",
+            opacity=0.8,
+        )
+
+    fig.add_trace(
+        go.Scatter(
+            x=node_x,
+            y=node_y,
+            mode="markers+text",
+            marker={"size": 16, "color": "#4776b4", "line": {"width": 1, "color": "#ffffff"}},
+            text=agent_names,
+            textposition="bottom center",
+            hoverinfo="text",
+            textfont={"size": 12},
+        )
+    )
+    fig.update_layout(
+        height=520,
+        margin={"l": 0, "r": 0, "t": 10, "b": 0},
+        showlegend=False,
+        xaxis={"visible": False},
+        yaxis={"visible": False, "scaleanchor": "x", "scaleratio": 1},
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def _circular_positions(n_agents: int) -> tuple[tuple[float, float], ...]:
+    angles = [2 * 3.141592653589793 * i / n_agents for i in range(n_agents)]
+    return tuple((float(np.cos(angle)), float(np.sin(angle))) for angle in angles)
+
+
+def _build_edge_intimacy_weights(
+    n_agents: int,
+    edges,
+    edge_intimacies,
+) -> tuple[tuple[float, ...], ...]:
+    adjacency = tuple(tuple(j for j in range(n_agents) if j != i) for i in range(n_agents))
+    weight_map = [dict() for _ in range(n_agents)]
+    for (a, b), intimacy in zip(edges, edge_intimacies):
+        weight_map[a][b] = intimacy
+        weight_map[b][a] = intimacy
+    return tuple(
+        tuple(weight_map[node][neighbor] for neighbor in adjacency[node])
+        for node in range(n_agents)
+    )
+
+
+def _agent_profile_df(agent_index: int, agent_names: list[str], directed_pairs, edge_intimacies) -> pd.DataFrame:
+    rows = []
+    for (a, b), intimacy in zip(directed_pairs, edge_intimacies):
+        if a == agent_index:
+            rows.append({"相手": agent_names[b], "あなたから見た親密度": intimacy})
+    return pd.DataFrame(rows)
 
 
 def _history_png_bytes(result) -> bytes:
