@@ -14,6 +14,11 @@
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
+### 5人親密度専用シミュレーション
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run intimacy_only_5agents.py
+```
+
 起動後、表示されたローカルURLをブラウザで開きます。
 
 ### run.batについて

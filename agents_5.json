@@ -1,0 +1,10 @@
+{
+  "agents": [
+    {"id": 0, "code": "A", "name": "Agent A"},
+    {"id": 1, "code": "B", "name": "Agent B"},
+    {"id": 2, "code": "C", "name": "Agent C"},
+    {"id": 3, "code": "D", "name": "Agent D"},
+    {"id": 4, "code": "E", "name": "Agent E"}
+  ],
+  "default_edge_intimacy": 0.5
+}
